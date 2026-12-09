@@ -44,28 +44,58 @@ const UI = { tab: 'learn' };
 const Sound = {
   ctx: null,
   unlock() {
+    // iOS 17+: Ton auch bei Stummschalter abspielen
+    try { if (navigator.audioSession && navigator.audioSession.type !== 'playback') navigator.audioSession.type = 'playback'; } catch (e) { /* egal */ }
     if (!this.ctx) { try { this.ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { /* kein Audio */ } }
-    if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+    if (this.ctx && this.ctx.state !== 'running') { try { this.ctx.resume(); } catch (e) { /* egal */ } }
+    if (this.ctx && !this.warm) {
+      try { const b = this.ctx.createBuffer(1, 1, 22050), src = this.ctx.createBufferSource(); src.buffer = b; src.connect(this.ctx.destination); src.start(0); this.warm = true; } catch (e) { /* egal */ }
+    }
+    // Älteres iOS: ein kurzes stilles <audio> schaltet in den "Wiedergabe"-Modus
+    if (!this.media && !navigator.audioSession) {
+      try {
+        const n = 2205, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+        const w = (o, str) => [...str].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+        w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+        v.setUint32(24, 22050, true); v.setUint32(28, 44100, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
+        const a = new Audio(URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
+        a.setAttribute('playsinline', ''); a.play().catch(() => {}); this.media = a;
+      } catch (e) { /* egal */ }
+    }
   },
-  tone(f, start, dur, type = 'sine', vol = 0.16) {
+  // Weicher Glocken-/Marimba-Klang: Grundton + leise Obertöne, sanft abklingend, gefiltert
+  tone(f, start, dur, vol = 0.1) {
     const c = this.ctx, t = c.currentTime + start;
-    const o = c.createOscillator(), g = c.createGain();
-    o.type = type; o.frequency.value = f;
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g).connect(c.destination); o.start(t); o.stop(t + dur + 0.05);
+    if (!this.out) {
+      this.out = c.createGain(); this.out.gain.value = 0.9;
+      const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3200; lp.Q.value = 0.4;
+      this.out.connect(lp).connect(c.destination);
+    }
+    [[1, 1], [2, 0.22], [3, 0.06]].forEach(([mul, amp]) => {
+      const o = c.createOscillator(), g = c.createGain();
+      o.type = 'sine'; o.frequency.value = f * mul;
+      const v = vol * amp, d = dur / mul ** 0.5;
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+      o.connect(g).connect(this.out); o.start(t); o.stop(t + d + 0.05);
+    });
   },
   play(name) {
-    if (!D || !D.settings.sound) return;
+    if (D && D.settings && !D.settings.sound) return;
     this.unlock(); if (!this.ctx) return;
     const s = {
-      ok: [[660, 0, .12], [990, .1, .22]],
-      bad: [[220, 0, .22, 'square', .06], [170, .12, .3, 'square', .06]],
-      tap: [[600, 0, .05, 'triangle', .07]],
-      chest: [[523, 0, .14], [659, .12, .14], [784, .24, .14], [1047, .36, .4]],
-      win: [[523, 0, .14], [659, .14, .14], [784, .28, .14], [1047, .42, .5], [784, .42, .5, 'triangle', .08]],
-      fire: [[330, 0, .12, 'triangle'], [495, .1, .12, 'triangle'], [660, .2, .3, 'triangle']],
+      ok: [[1047, 0, .5, .09], [1568, .09, .7, .08]],                 // C6 → G6, helles "Ding-Ding"
+      bad: [[392, 0, .35, .07], [330, .13, .5, .06]],                  // sanftes, tiefes "Bonk"
+      tap: [[1319, 0, .12, .035]],
+      pair: [[1175, 0, .3, .06], [1760, .06, .4, .05]],
+      chest: [[784, 0, .5, .07], [988, .1, .5, .07], [1175, .2, .5, .07], [1568, .3, 1, .08]],
+      win: [[784, 0, .5, .07], [988, .12, .5, .07], [1175, .24, .5, .07], [1568, .38, 1.2, .08], [1175, .38, 1.2, .04]],
+      fire: [[659, 0, .4, .06], [880, .1, .4, .06], [1319, .2, .8, .07]],
+      heart: [[523, 0, .35, .05], [440, .14, .5, .045]],
+      tick: [[2093, 0, .05, .012]],
+      whoosh: [],
     }[name];
     if (s) s.forEach(a => this.tone(...a));
+    if (this.ctx.state !== 'running') this.ctx.resume();
   },
 };
 
@@ -499,6 +529,9 @@ function renderMain() {
   $('#tbStreak').onclick = showStreakSheet;
   $('#tbGems').onclick = () => { UI.tab = 'shop'; renderMain(); };
   $('#tbHearts').onclick = showHeartsSheet;
+  const prev = UI.prev || {}; const now = { s: D.streak.count, g: D.gems, h: D.hearts.n };
+  if (prev.s !== undefined) { if (prev.s !== now.s) $('#tbStreak').classList.add('bump'); if (prev.g !== now.g) $('#tbGems').classList.add('bump'); if (prev.h !== now.h) $('#tbHearts').classList.add('bump'); }
+  UI.prev = now;
   const c = $('#content');
   ({ learn: renderLearn, practice: renderPractice, shop: renderShop, profile: renderProfile })[UI.tab](c);
   showNotices();
@@ -534,11 +567,11 @@ function renderLearn(c) {
     for (let k = 0; k < STAGES_PER_UNIT; k++) {
       const i = ui * STAGES_PER_UNIT + k, st = C.stages[i];
       const state = i < cr.done ? 'done' : i === cr.done ? 'current' : 'locked';
-      html += `<div class="node-wrap${state === 'current' ? ' cur' : ''}" style="--x:${OFFS[k]}px">
+      html += `<div class="node-wrap${state === 'current' ? ' cur' : ''}" style="--x:${OFFS[k]}px;--i:${k}">
         ${state === 'current' ? '<div class="start-bubble">START</div>' : ''}
         <button class="node ${state}" data-stage="${i}" id="${state === 'current' ? 'curNode' : ''}"><span>${state === 'done' ? '✓' : st.e}</span></button>
         <div class="node-label">${i + 1}. ${st.t}</div>
-        ${k === 2 ? `<div class="side-fox ${OFFS[k] > 0 ? 'left' : 'right'}">${ui % 2 ? charAvatar(C.chars[(ui + 1) % 2], 64) : foxSVG(state === 'locked' ? 'happy' : 'cheer', 74)}</div>` : ''}
+        ${k === 2 ? `<div class="side-fox bob ${OFFS[k] > 0 ? 'left' : 'right'}">${ui % 2 ? charAvatar(C.chars[(ui + 1) % 2], 64) : foxSVG(state === 'locked' ? 'happy' : 'cheer', 74)}</div>` : ''}
       </div>`;
     }
     const unlocked = cr.done >= (ui + 1) * STAGES_PER_UNIT, claimed = cr.chests.includes(ui);
@@ -548,7 +581,7 @@ function renderLearn(c) {
   html += `<div class="path-end">${foxSVG('cheer', 90)}<p>${cr.done >= C.stages.length ? `Du hast alle ${C.stages.length} Stages geschafft! 🎉` : 'Weitere Stages kommen bald!'}</p></div>`;
   c.innerHTML = html;
   if ($('#installHide')) $('#installHide').onclick = () => { localStorage.setItem('qf_install_hide', '1'); renderMain(); };
-  $$('[data-stage]', c).forEach(b => b.onclick = () => showStageSheet(+b.dataset.stage));
+  $$('[data-stage]', c).forEach(b => b.onclick = () => { Sound.play('tap'); showStageSheet(+b.dataset.stage); });
   $$('[data-chest]', c).forEach(b => b.onclick = () => {
     const ui = +b.dataset.chest;
     if (cr.chests.includes(ui)) return toast('Diese Truhe hast du schon geöffnet.');
@@ -657,7 +690,7 @@ function openChest({ big, title, onDone }) {
         btn.disabled = true;
         setTimeout(() => {
           const list = rollReward(big); applyReward(list); const na = checkAch(); Store.save();
-          cs.classList.remove('shake'); cs.innerHTML = chestSVG(true, 160, big ? '#8B5CF6' : '#FFC93C');
+          cs.classList.remove('shake'); cs.innerHTML = `<div class="rays"></div>${chestSVG(true, 160, big ? '#8B5CF6' : '#FFC93C')}`; cs.classList.add('opened');
           $('#rw', s).innerHTML = `<div class="rewards">${list.map(r => `<div class="rw">${rewardLabel(r)}</div>`).join('')}</div>`;
           Sound.play('chest'); confetti();
           btn.disabled = false; btn.dataset.done = '1'; btn.textContent = 'Super!';
@@ -759,7 +792,7 @@ function renderProfile(c) {
       <p>${Store.mode === 'cloud' ? `☁️ Konto in der Cloud gespeichert${Store.sync === 'error' ? ' · <span class="warn">Sync ausstehend</span>' : ' · synchronisiert'}` : Store.mode === 'offline' ? '📡 Offline – wird später synchronisiert' : '🔒 Lokales Konto (nur auf diesem Gerät)'}</p>
       <button class="btn big" id="logout">Abmelden</button>
     </div>
-    <p class="footer-note">Quasselfuchs · Version 1.0</p>`;
+    <p class="footer-note">Quasselfuchs · Version 1.1</p>`;
   $('#editProf').onclick = showEditProfile;
   $$('[data-ach]', c).forEach(b => b.onclick = () => { const a = ACH.find(x => x.id === b.dataset.ach); toast(`${a.e} <b>${a.t}</b> – ${a.d}${D.ach.includes(a.id) ? ' ✅' : ''}`, 2600); });
   $('#sGoal').onchange = (e) => { D.goal = +e.target.value; Store.save(); };
@@ -871,7 +904,7 @@ function nextExercise() {
   if (!LS.queue.length) return finishLesson();
   const e = LS.queue.shift(); LS.cur = e;
   const body = $('#lbody'), btn = $('#checkBtn');
-  body.innerHTML = ''; btn.disabled = true; btn.textContent = 'Prüfen'; btn.style.display = '';
+  body.innerHTML = ''; body.classList.remove('locked'); btn.disabled = true; btn.textContent = 'Prüfen'; btn.style.display = '';
   const ctx = {
     setReady: (v) => { btn.disabled = !v; },
     autoCheck: () => doCheck(),
@@ -887,7 +920,7 @@ function nextExercise() {
 function doCheck() {
   if (!LS || !LS.api) return;
   const r = LS.api.check(); if (!r) return;
-  const e = LS.cur; LS.api = null;
+  const e = LS.cur; LS.api = null; $('#lbody').classList.add('locked');
   if (r.ok) {
     LS.solved++; LS.combo++;
     if (!r.skipped) Sound.play('ok');
@@ -897,11 +930,16 @@ function doCheck() {
     if (r.noPenalty) { LS.solved++; }
     else {
       LS.mistakes++; Sound.play('bad');
-      if (LS.kind === 'stage') { tickHearts(); D.hearts.n = Math.max(0, D.hearts.n - 1); $('#lhearts').textContent = `❤️ ${D.hearts.n}`; $('#lhearts').classList.add('pop'); Store.save(); }
+      if (LS.kind === 'stage') {
+        tickHearts(); D.hearts.n = Math.max(0, D.hearts.n - 1);
+        const lh = $('#lhearts'); lh.textContent = `❤️ ${D.hearts.n}`; lh.classList.remove('pop'); void lh.offsetWidth; lh.classList.add('pop');
+        const bh = el('<div class="heart-break">💔</div>'); document.body.appendChild(bh); setTimeout(() => bh.remove(), 1100);
+        setTimeout(() => Sound.play('heart'), 250); Store.save();
+      }
       if (!e.retried) { e.retried = true; LS.queue.push(e); } else LS.solved++;
     }
   }
-  updateBar();
+  updateBar(); if (r.ok) { const f = $('#lbar'); f.classList.remove('shine'); void f.offsetWidth; f.classList.add('shine'); }
   showFeedback(r);
 }
 function showFeedback(r) {
@@ -910,7 +948,8 @@ function showFeedback(r) {
   fb.className = 'feedback show ' + (r.ok ? 'ok' : 'bad');
   fb.innerHTML = `<div class="fb-in">
     ${combo}
-    <div class="fb-title">${r.skipped ? 'Okay!' : r.ok ? `✓ ${pick(PRAISE)}` : '✗ Nicht ganz…'}</div>
+    <div class="fb-row"><div class="fb-fox ${r.ok ? 'jump' : 'droop'}">${foxSVG(r.ok ? 'cheer' : 'sad', 54)}</div>
+    <div class="fb-title">${r.skipped ? 'Okay!' : r.ok ? `${pick(PRAISE)}` : 'Nicht ganz…'}</div></div>
     ${r.answer && (!r.ok || r.note) ? `<div class="fb-ans">${r.ok ? 'Lösung' : 'Richtig'}: <b>${esc(r.answer)}</b>${r.say ? ` <button class="spk mini" id="fbSay">🔊</button>` : ''}</div>` : ''}
     ${r.meaning ? `<div class="fb-note">Bedeutung: ${esc(r.meaning)}</div>` : ''}
     ${r.note ? `<div class="fb-note">${r.note}</div>` : ''}
@@ -918,7 +957,7 @@ function showFeedback(r) {
   const say = $('#fbSay'); if (say) say.onclick = () => Voice.say(r.say, LS.L);
   if (r.ok && r.say && !r.skipped) setTimeout(() => LS && Voice.say(r.say, LS.L), 150);
   $('#contBtn').onclick = () => {
-    fb.className = 'feedback';
+    fb.className = 'feedback'; Sound.play('whoosh');
     if (LS.kind === 'stage' && D.hearts.n <= 0) return outOfHeartsInLesson();
     nextExercise();
   };
@@ -962,13 +1001,13 @@ function finishLesson() {
     <h1 class="res-title">${mistakes === 0 ? 'Perfekte Lektion!' : 'Lektion geschafft!'}</h1>
     <p class="muted center">${first ? `Stage ${D.courses[L].done} von ${C.stages.length} in ${C.name} erledigt.` : heartGain ? 'Du hast ein ❤️ zurückbekommen.' : 'Stark gemacht!'}</p>
     <div class="res-tiles">
-      <div class="rt" style="--c:#FFC93C"><small>XP</small><b>+${v}${boosted ? ' ⚡' : ''}</b></div>
-      <div class="rt" style="--c:#3DCC6E"><small>Genauigkeit</small><b>${acc}%</b></div>
+      <div class="rt" style="--c:#FFC93C"><small>XP</small><b>+<span data-count="${v}">0</span>${boosted ? ' ⚡' : ''}</b></div>
+      <div class="rt" style="--c:#3DCC6E"><small>Genauigkeit</small><b><span data-count="${acc}">0</span>%</b></div>
       <div class="rt" style="--c:#3A86FF"><small>Zeit</small><b>${Math.floor(secs / 60)}:${pad(secs % 60)}</b></div>
     </div>`);
   if (streakUp) steps.push(() => `
     <div class="big-flame pulse">🔥</div>
-    <h1 class="res-title">${D.streak.count} ${D.streak.count === 1 ? 'Tag' : 'Tage'} Streak!</h1>
+    <h1 class="res-title"><span data-count="${D.streak.count}" data-from="${Math.max(0, D.streak.count - 1)}">${Math.max(0, D.streak.count - 1)}</span> ${D.streak.count === 1 ? 'Tag' : 'Tage'} Streak!</h1>
     <p class="muted center">${D.streak.count === 1 ? 'Deine Streak hat begonnen. Komm morgen wieder!' : 'Du bist on fire! Mach morgen weiter.'}</p>
     <div class="week">${weekDots()}</div>`);
   if (unitDone >= 0) steps.push(() => `
@@ -982,6 +1021,7 @@ function finishLesson() {
   const show = () => {
     app.innerHTML = `<div class="screen result"><div class="res-body">${steps[i]()}</div><div class="lesson-foot"><button class="btn primary big" id="resNext">Weiter</button></div></div>`;
     if (i === 0) { Sound.play('win'); confetti(); } else if (steps[i]().includes('big-flame')) Sound.play('fire'); else Sound.play('chest');
+    $$('[data-count]').forEach(n => countUp(n, +n.dataset.count, +(n.dataset.from || 0)));
     $('#resNext').onclick = () => {
       i++;
       if (i < steps.length) return show();
@@ -992,11 +1032,26 @@ function finishLesson() {
   show();
 }
 
+function countUp(node, to, from = 0) {
+  const start = performance.now(), dur = 900; let lastTick = 0;
+  const step = (t) => {
+    const p = Math.min(1, (t - start) / dur), v = Math.round(from + (to - from) * (1 - Math.pow(1 - p, 3)));
+    node.textContent = v; if (v !== lastTick && to - from <= 40) { lastTick = v; Sound.play('tick'); }
+    if (p < 1) requestAnimationFrame(step);
+  };
+  setTimeout(() => requestAnimationFrame(step), 350);
+}
+
 /* ---------- Übungstypen ---------- */
 const EX = {};
 const spk = (text, extra = '') => `<button class="spk ${extra}" data-say="${esc(text)}" aria-label="Anhören">🔊</button>`;
 function wireSpk(node, pitch = 1) {
   $$('[data-say]', node).forEach(b => b.onclick = (ev) => { ev.stopPropagation(); Voice.say(b.dataset.say, LS.L, { slow: b.classList.contains('slow'), pitch }); });
+}
+function markOpts(node, sel, correct) {
+  const o = $$('.opt', node);
+  if (o[correct]) o[correct].classList.add('right');
+  if (sel !== correct && o[sel]) o[sel].classList.add('wrongpick');
 }
 function optionList(node, ctx, onSel) {
   let sel = null;
@@ -1010,7 +1065,7 @@ EX.pic = (e, ctx) => {
   const node = el(`<div class="ex"><h3 class="ex-q">Was heißt „${esc(e.w.d)}“?</h3>
     <div class="grid2">${opts.map((o, i) => `<button class="opt pic" data-i="${i}"><span class="emo">${o.e}</span><b>${esc(o.t)}</b></button>`).join('')}</div></div>`);
   const get = optionList(node, ctx, (i) => Voice.say(opts[i].t, LS.L));
-  return { node, check: () => ({ ok: opts[get()] === e.w, answer: e.w.t, say: e.w.t }) };
+  return { node, check: () => { markOpts(node, get(), opts.indexOf(e.w)); return { ok: opts[get()] === e.w, answer: e.w.t, say: e.w.t }; } };
 };
 // Zielwort → deutsche Bedeutung
 EX.trans = (e, ctx) => {
@@ -1020,7 +1075,7 @@ EX.trans = (e, ctx) => {
     <div class="list">${opts.map((o, i) => `<button class="opt" data-i="${i}">${esc(o.d)}</button>`).join('')}</div></div>`);
   wireSpk(node);
   const get = optionList(node, ctx);
-  return { node, mount: () => setTimeout(() => Voice.say(e.w.t, LS.L), 250), check: () => ({ ok: opts[get()] === e.w, answer: e.w.d }) };
+  return { node, mount: () => setTimeout(() => Voice.say(e.w.t, LS.L), 250), check: () => { markOpts(node, get(), opts.indexOf(e.w)); return { ok: opts[get()] === e.w, answer: e.w.d }; } };
 };
 // Deutsch → Zielwort wählen
 EX.rev = (e, ctx) => {
@@ -1028,7 +1083,7 @@ EX.rev = (e, ctx) => {
   const node = el(`<div class="ex"><h3 class="ex-q">Wie sagt man „${esc(e.w.d)}“ auf ${langName(LS.L)}?</h3>
     <div class="list">${opts.map((o, i) => `<button class="opt" data-i="${i}">${esc(o.t)}</button>`).join('')}</div></div>`);
   const get = optionList(node, ctx, (i) => Voice.say(opts[i].t, LS.L));
-  return { node, check: () => ({ ok: opts[get()] === e.w, answer: e.w.t, say: e.w.t }) };
+  return { node, check: () => { markOpts(node, get(), opts.indexOf(e.w)); return { ok: opts[get()] === e.w, answer: e.w.t, say: e.w.t }; } };
 };
 // Hören → Wort wählen
 EX.listen = (e, ctx) => {
@@ -1039,7 +1094,7 @@ EX.listen = (e, ctx) => {
   $('.slow', node).textContent = '🐢';
   wireSpk(node);
   const get = optionList(node, ctx);
-  return { node, mount: () => setTimeout(() => Voice.say(e.w.t, LS.L), 300), check: () => ({ ok: opts[get()] === e.w, answer: e.w.t, meaning: e.w.d }) };
+  return { node, mount: () => setTimeout(() => Voice.say(e.w.t, LS.L), 300), check: () => { markOpts(node, get(), opts.indexOf(e.w)); return { ok: opts[get()] === e.w, answer: e.w.t, meaning: e.w.d }; } };
 };
 // Dialog mit Charakter
 EX.dialog = (e, ctx) => {
@@ -1050,7 +1105,7 @@ EX.dialog = (e, ctx) => {
     <div class="list">${opts.map((o, i) => `<button class="opt" data-i="${i}">${esc(o.d)}</button>`).join('')}</div></div>`);
   wireSpk(node, ch.pitch);
   const get = optionList(node, ctx);
-  return { node, mount: () => setTimeout(() => Voice.say(e.s.t, LS.L, { pitch: ch.pitch }), 300), check: () => ({ ok: opts[get()] === e.s, answer: e.s.d }) };
+  return { node, mount: () => setTimeout(() => Voice.say(e.s.t, LS.L, { pitch: ch.pitch }), 300), check: () => { markOpts(node, get(), opts.indexOf(e.s)); return { ok: opts[get()] === e.s, answer: e.s.d }; } };
 };
 // Wortbausteine
 function wordBank(node, ctx, answerTokens, distractTokens, speakTokens) {
@@ -1063,7 +1118,7 @@ function wordBank(node, ctx, answerTokens, distractTokens, speakTokens) {
     if (b.classList.contains('used')) return;
     b.classList.add('used'); const i = +b.dataset.i; chosen.push(i);
     if (speakTokens) Voice.say(all[i], LS.L); else Sound.play('tap');
-    const a = el(`<button class="tok in">${esc(all[i])}</button>`);
+    const a = el(`<button class="tok in" style="--d:${chosen.length * 40}ms">${esc(all[i])}</button>`);
     a.onclick = () => { const k = chosen.indexOf(i); chosen.splice(k, 1); a.remove(); b.classList.remove('used'); refresh(); };
     ans.appendChild(a); refresh();
   });
@@ -1083,7 +1138,7 @@ EX.bank = (e, ctx) => {
   wireSpk(node, CHARACTERS[e.char].pitch);
   const get = wordBank(node, ctx, tokens(answer), extraTokens(e.pool.sents, answer, toDe ? 'd' : 't', 3), !toDe);
   return { node, mount: () => toDe && setTimeout(() => Voice.say(e.s.t, LS.L, { pitch: CHARACTERS[e.char].pitch }), 300),
-    check: () => ({ ok: norm(get()) === norm(answer), answer, say: e.s.t }) };
+    check: () => { const ok = norm(get()) === norm(answer); $('.bank-answer', node).classList.add(ok ? 'good' : 'bad'); return { ok, answer, say: e.s.t }; } };
 };
 EX.listenBank = (e, ctx) => {
   const node = el(`<div class="ex"><h3 class="ex-q">Tippe, was du hörst</h3>
@@ -1092,7 +1147,7 @@ EX.listenBank = (e, ctx) => {
   $('.slow', node).textContent = '🐢';
   wireSpk(node);
   const get = wordBank(node, ctx, tokens(e.s.t), extraTokens(e.pool.sents, e.s.t, 't', 3), false);
-  return { node, mount: () => setTimeout(() => Voice.say(e.s.t, LS.L), 300), check: () => ({ ok: norm(get()) === norm(e.s.t), answer: e.s.t, meaning: e.s.d }) };
+  return { node, mount: () => setTimeout(() => Voice.say(e.s.t, LS.L), 300), check: () => { const ok = norm(get()) === norm(e.s.t); $('.bank-answer', node).classList.add(ok ? 'good' : 'bad'); return { ok, answer: e.s.t, meaning: e.s.d }; } };
 };
 // Wort eintippen
 function stripArticle(s, L) { const ws = s.split(' '); if (ws.length > 1 && COURSES[L].articles.includes(ws[0])) ws.shift(); return ws.join(' '); }
@@ -1110,7 +1165,10 @@ EX.type = (e, ctx) => {
     inp.value = inp.value.slice(0, s) + b.dataset.c + inp.value.slice(en); inp.focus(); inp.setSelectionRange(s + 1, s + 1); inp.oninput(); }; });
   return {
     node, mount: () => setTimeout(() => inp.focus(), 200),
-    check: () => {
+    check: () => { const r = typeCheck(); inp.classList.add(r.ok ? 'good' : 'bad'); inp.blur(); return r; },
+  };
+  function typeCheck() {
+    {
       const L = LS.L, a = normA(inp.value), t = normA(e.w.t);
       const res = { answer: e.w.t, say: e.w.t };
       if (a === t) return { ...res, ok: true };
@@ -1119,8 +1177,8 @@ EX.type = (e, ctx) => {
       if (na === nt) return { ...res, ok: true, note: `Achte auf die Akzente: <b>${esc(e.w.t)}</b>` };
       if (nt.length >= 5 && lev(na, nt) <= 1) return { ...res, ok: true, note: `Kleiner Tippfehler – richtig ist <b>${esc(e.w.t)}</b>` };
       return { ...res, ok: false };
-    },
-  };
+    }
+  }
 };
 // Sprechen
 EX.speak = (e, ctx) => {
@@ -1172,7 +1230,7 @@ EX.match = (e, ctx) => {
     if (!selL || !selR) return;
     const a = selL, b = selR; selL = selR = null;
     if (a.dataset.k === b.dataset.k) {
-      [a, b].forEach(x => { x.classList.remove('sel'); x.classList.add('ok'); x.disabled = true; }); done++; Sound.play('tap');
+      [a, b].forEach(x => { x.classList.remove('sel'); x.classList.add('ok'); x.disabled = true; }); done++; Sound.play('pair');
       if (done === pairs.length) setTimeout(() => { ctx.autoCheck(); }, 450);
     } else {
       errs++; [a, b].forEach(x => { x.classList.remove('sel'); x.classList.add('wrong'); setTimeout(() => x.classList.remove('wrong'), 500); }); Sound.play('bad');
@@ -1190,6 +1248,8 @@ EX.match = (e, ctx) => {
 /* ---------- Start ---------- */
 async function boot() {
   Voice.load();
+  const firstTouch = () => { Sound.unlock(); Voice.unlock(); };
+  ['touchend', 'click', 'keydown'].forEach(ev => document.addEventListener(ev, firstTouch, { capture: true, passive: true }));
   app.innerHTML = `<div class="splash"><div class="bob">${foxSVG('happy', 120)}</div><b>Quasselfuchs</b></div>`;
   await Store.init();
   const ok = await Store.restore();
