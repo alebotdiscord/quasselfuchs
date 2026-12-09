@@ -1,5 +1,5 @@
 /* Quasselfuchs – Service Worker (offline-fähig) */
-const VERSION = 'qf-v1';
+const VERSION = 'qf-v2';
 const SHELL = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'js/config.js', 'js/content.js', 'js/art.js', 'js/app.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
