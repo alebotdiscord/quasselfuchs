@@ -117,8 +117,15 @@ const Voice = {
     const exact = vs.filter(v => v.lang.replace('_', '-').toLowerCase() === L);
     return exact.find(v => /premium|enhanced|natural|siri/i.test(v.name)) || exact[0] || vs[0] || null;
   },
-  say(text, lang, { slow = false, pitch = 1 } = {}) {
+  say(text, lang, { slow = false, pitch = 1, char = null } = {}) {
+    const url = Clips.resolve(lang, text, char ? CHARACTERS[char].g : 'f');
+    if (url) {
+      if ('speechSynthesis' in window && (speechSynthesis.speaking || speechSynthesis.pending)) speechSynthesis.cancel();
+      const rate = slow ? 0.7 : ({ 0.75: 0.85, 0.9: 1, 1: 1.12 }[D?.settings?.rate] || 1);
+      Clips.play(url, rate); return;
+    }
     if (!('speechSynthesis' in window)) return;
+    Clips.stop();
     const C = COURSES[lang];
     if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
@@ -127,6 +134,66 @@ const Voice = {
     speechSynthesis.speak(u);
   },
 };
+/* Eigene Sprachaufnahmen (audio/<sprache>/<f|m>_<hash>.mp3), erzeugt von tools/generate_voices.py */
+function fnv(text) {
+  const b = new TextEncoder().encode(String(text).normalize('NFC')); let h = 0x811c9dc5;
+  for (const x of b) { h ^= x; h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(16).padStart(8, '0');
+}
+const Clips = {
+  idx: null, buffers: new Map(), loading: new Map(), token: 0, src: null, el: null,
+  async load() {
+    try {
+      const r = await fetch('audio/index.json', { cache: 'no-cache' });
+      if (!r.ok) return;
+      const j = await r.json(); const idx = {};
+      for (const L in j) for (const g in j[L]) for (const h of j[L][g]) idx[`${L}/${g}_${h}`] = 1;
+      this.idx = idx;
+    } catch (e) { /* keine Aufnahmen vorhanden → iPhone-Stimme */ }
+  },
+  has(L, g, text) { const k = `${L}/${g}_${fnv(text)}`; return this.idx && this.idx[k] ? `audio/${k}.mp3` : null; },
+  resolve(L, text, g = 'f') { if (!this.idx) return null; return this.has(L, g, text) || (g !== 'f' && this.has(L, 'f', text)) || null; },
+  buffer(url) {
+    if (this.buffers.has(url)) return Promise.resolve(this.buffers.get(url));
+    if (this.loading.has(url)) return this.loading.get(url);
+    Sound.unlock();
+    const p = fetch(url).then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+      .then(ab => new Promise((res, rej) => Sound.ctx.decodeAudioData(ab, res, rej)))
+      .then(b => { this.buffers.set(url, b); this.loading.delete(url); return b; })
+      .catch(err => { this.loading.delete(url); throw err; });
+    this.loading.set(url, p); return p;
+  },
+  prefetch(urls) { if (!Sound.ctx) return; [...new Set(urls.filter(Boolean))].forEach(u => this.buffer(u).catch(() => {})); },
+  stop() {
+    this.token++;
+    if (this.src) { try { this.src.stop(); } catch (e) { /* egal */ } this.src = null; }
+    if (this.el) { try { this.el.pause(); } catch (e) { /* egal */ } }
+  },
+  async play(url, rate = 1) {
+    this.stop(); Sound.unlock(); const my = this.token;
+    if (rate !== 1 || !Sound.ctx) {          // langsam/schnell: Tonhöhe bleibt erhalten
+      const a = this.el || (this.el = new Audio());
+      a.src = url; a.playbackRate = rate; a.preservesPitch = true; a.webkitPreservesPitch = true;
+      a.play().catch(() => {}); return;
+    }
+    try {
+      const b = await this.buffer(url); if (my !== this.token) return;
+      const src = Sound.ctx.createBufferSource(); src.buffer = b; src.connect(Sound.ctx.destination); src.start(); this.src = src;
+    } catch (e) { const a = this.el || (this.el = new Audio()); a.src = url; a.playbackRate = 1; a.play().catch(() => {}); }
+  },
+};
+function lessonClips(L, ex) {
+  const out = [], add = (t, g = 'f') => out.push(Clips.resolve(L, t, g));
+  for (const e of ex) {
+    const g = e.char ? CHARACTERS[e.char].g : 'f';
+    if (e.w) add(e.w.t);
+    if (e.s) { add(e.s.t); add(e.s.t, g); tokens(e.s.t).forEach(t => add(t)); }
+    if (e.text) add(e.text);
+    if (e.pairs) e.pairs.forEach(p => add(p.t));
+    if ((e.type === 'pic' || e.type === 'rev') && e.pool.words.length <= 12) e.pool.words.forEach(w => add(w.t));
+  }
+  return out;
+}
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const canSpeak = () => !!SR && D.settings.speak && Date.now() > (D.speakOffUntil || 0);
 function listenOnce(lang) {
@@ -395,7 +462,7 @@ function sheet(html, { onMount, dismiss = true, center = false } = {}) {
   if (onMount) onMount($('.sheet', ov), close);
   return close;
 }
-function confetti(n = 90) {
+function confetti(n = 50) {
   const c = el('<div class="confetti"></div>'); document.body.appendChild(c);
   const cols = ['#FF7A3D', '#1FB5A8', '#8B5CF6', '#FFC93C', '#3A86FF', '#FF5A5F', '#3DCC6E'];
   for (let i = 0; i < n; i++) {
@@ -580,6 +647,7 @@ function renderLearn(c) {
   });
   html += `<div class="path-end">${foxSVG('cheer', 90)}<p>${cr.done >= C.stages.length ? `Du hast alle ${C.stages.length} Stages geschafft! 🎉` : 'Weitere Stages kommen bald!'}</p></div>`;
   c.innerHTML = html;
+  if (!UI.pathShown) { c.classList.add('anim'); UI.pathShown = true; }
   if ($('#installHide')) $('#installHide').onclick = () => { localStorage.setItem('qf_install_hide', '1'); renderMain(); };
   $$('[data-stage]', c).forEach(b => b.onclick = () => { Sound.play('tap'); showStageSheet(+b.dataset.stage); });
   $$('[data-chest]', c).forEach(b => b.onclick = () => {
@@ -624,7 +692,7 @@ function showCharSheet(key) {
   const hello = { lucia: '¡Hola! Me llamo Lucía.', mateo: '¡Hola! Soy Mateo.', sanne: 'Hoi! Ik heet Sanne.', daan: 'Hallo! Ik ben Daan.' }[key];
   sheet(`<div class="center">${charAvatar(key, 110)}<h2>${ch.name}</h2><p class="muted">aus ${ch.from} ${COURSES[L].flag}</p><p>${ch.bio}</p>
     <button class="bubble say" id="sayHi">🔊 ${hello}</button><button class="btn big" data-close>Schließen</button></div>`,
-    { onMount: (s) => { $('#sayHi', s).onclick = () => { Voice.unlock(); Voice.say(hello, L, { pitch: ch.pitch }); }; } });
+    { onMount: (s) => { $('#sayHi', s).onclick = () => { Voice.unlock(); Voice.say(hello, L, { pitch: ch.pitch, char: key }); }; } });
 }
 
 function showLangSheet() {
@@ -792,7 +860,7 @@ function renderProfile(c) {
       <p>${Store.mode === 'cloud' ? `☁️ Konto in der Cloud gespeichert${Store.sync === 'error' ? ' · <span class="warn">Sync ausstehend</span>' : ' · synchronisiert'}` : Store.mode === 'offline' ? '📡 Offline – wird später synchronisiert' : '🔒 Lokales Konto (nur auf diesem Gerät)'}</p>
       <button class="btn big" id="logout">Abmelden</button>
     </div>
-    <p class="footer-note">Quasselfuchs · Version 1.1</p>`;
+    <p class="footer-note">Quasselfuchs · Version 1.2</p>`;
   $('#editProf').onclick = showEditProfile;
   $$('[data-ach]', c).forEach(b => b.onclick = () => { const a = ACH.find(x => x.id === b.dataset.ach); toast(`${a.e} <b>${a.t}</b> – ${a.d}${D.ach.includes(a.id) ? ' ✅' : ''}`, 2600); });
   $('#sGoal').onchange = (e) => { D.goal = +e.target.value; Store.save(); };
@@ -869,6 +937,7 @@ function startLesson(opts) {
   if (opts.kind === 'stage' && D.hearts.n <= 0) return showNoHearts();
   const ex = opts.kind === 'stage' ? buildStage(D.lang, opts.idx) : buildPractice(D.lang, opts.mode);
   if (!ex.length) return toast('Schließe zuerst eine Stage ab.');
+  Clips.prefetch(lessonClips(D.lang, ex));
   LS = { ...opts, L: D.lang, queue: ex, total: ex.length, solved: 0, mistakes: 0, start: Date.now(), combo: 0, speakOk: 0 };
   app.innerHTML = `
   <div class="screen lesson">
@@ -1045,8 +1114,9 @@ function countUp(node, to, from = 0) {
 /* ---------- Übungstypen ---------- */
 const EX = {};
 const spk = (text, extra = '') => `<button class="spk ${extra}" data-say="${esc(text)}" aria-label="Anhören">🔊</button>`;
-function wireSpk(node, pitch = 1) {
-  $$('[data-say]', node).forEach(b => b.onclick = (ev) => { ev.stopPropagation(); Voice.say(b.dataset.say, LS.L, { slow: b.classList.contains('slow'), pitch }); });
+function wireSpk(node, char = null) {
+  const pitch = char ? CHARACTERS[char].pitch : 1;
+  $$('[data-say]', node).forEach(b => b.onclick = (ev) => { ev.stopPropagation(); Voice.say(b.dataset.say, LS.L, { slow: b.classList.contains('slow'), pitch, char }); });
 }
 function markOpts(node, sel, correct) {
   const o = $$('.opt', node);
@@ -1103,9 +1173,9 @@ EX.dialog = (e, ctx) => {
   const node = el(`<div class="ex"><h3 class="ex-q">Was sagt ${ch.name}?</h3>
     <div class="dialog">${charAvatar(e.char, 84)}<button class="bubble say" data-say="${esc(e.s.t)}">🔊 ${esc(e.s.t)}</button></div>
     <div class="list">${opts.map((o, i) => `<button class="opt" data-i="${i}">${esc(o.d)}</button>`).join('')}</div></div>`);
-  wireSpk(node, ch.pitch);
+  wireSpk(node, e.char);
   const get = optionList(node, ctx);
-  return { node, mount: () => setTimeout(() => Voice.say(e.s.t, LS.L, { pitch: ch.pitch }), 300), check: () => { markOpts(node, get(), opts.indexOf(e.s)); return { ok: opts[get()] === e.s, answer: e.s.d }; } };
+  return { node, mount: () => setTimeout(() => Voice.say(e.s.t, LS.L, { pitch: ch.pitch, char: e.char }), 250), check: () => { markOpts(node, get(), opts.indexOf(e.s)); return { ok: opts[get()] === e.s, answer: e.s.d }; } };
 };
 // Wortbausteine
 function wordBank(node, ctx, answerTokens, distractTokens, speakTokens) {
@@ -1135,9 +1205,9 @@ EX.bank = (e, ctx) => {
   const node = el(`<div class="ex"><h3 class="ex-q">Übersetze diesen Satz</h3>
     <div class="dialog small">${charAvatar(e.char, 60)}<div class="bubble">${toDe ? spk(e.s.t) : ''}<span>${esc(prompt)}</span></div></div>
     <div class="bank-answer"></div><div class="bank-pool"></div></div>`);
-  wireSpk(node, CHARACTERS[e.char].pitch);
+  wireSpk(node, e.char);
   const get = wordBank(node, ctx, tokens(answer), extraTokens(e.pool.sents, answer, toDe ? 'd' : 't', 3), !toDe);
-  return { node, mount: () => toDe && setTimeout(() => Voice.say(e.s.t, LS.L, { pitch: CHARACTERS[e.char].pitch }), 300),
+  return { node, mount: () => toDe && setTimeout(() => Voice.say(e.s.t, LS.L, { pitch: CHARACTERS[e.char].pitch, char: e.char }), 250),
     check: () => { const ok = norm(get()) === norm(answer); $('.bank-answer', node).classList.add(ok ? 'good' : 'bad'); return { ok, answer, say: e.s.t }; } };
 };
 EX.listenBank = (e, ctx) => {
@@ -1251,7 +1321,7 @@ async function boot() {
   const firstTouch = () => { Sound.unlock(); Voice.unlock(); };
   ['touchend', 'click', 'keydown'].forEach(ev => document.addEventListener(ev, firstTouch, { capture: true, passive: true }));
   app.innerHTML = `<div class="splash"><div class="bob">${foxSVG('happy', 120)}</div><b>Quasselfuchs</b></div>`;
-  await Store.init();
+  await Promise.all([Store.init(), Clips.load()]);
   const ok = await Store.restore();
   if (ok) { tickHearts(); refreshDay(); Store.save(); }
   render();

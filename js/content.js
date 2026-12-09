@@ -12,13 +12,13 @@ const UNITS = [
 const STAGES_PER_UNIT = 6;
 
 const CHARACTERS = {
-  lucia: { name: 'Lucía', from: 'Madrid', bio: 'Studiert Kunst in Madrid und liebt Flamenco.', pitch: 1.2,
+  lucia: { name: 'Lucía', g: 'f', from: 'Madrid', bio: 'Studiert Kunst in Madrid und liebt Flamenco.', pitch: 1.2,
     look: { skin: '#F1C27D', hair: '#3B2219', style: 'long', shirt: '#FF5A5F', bg: '#FFE3E3' } },
-  mateo: { name: 'Mateo', from: 'Sevilla', bio: 'Koch in Sevilla. Seine Tortilla ist legendär.', pitch: 0.85,
+  mateo: { name: 'Mateo', g: 'm', from: 'Sevilla', bio: 'Koch in Sevilla. Seine Tortilla ist legendär.', pitch: 0.85,
     look: { skin: '#C68642', hair: '#1E1A17', style: 'chef', shirt: '#FFB400', bg: '#FFF3C4' } },
-  sanne: { name: 'Sanne', from: 'Amsterdam', bio: 'Fährt überall mit dem Fahrrad hin – auch bei Regen.', pitch: 1.15,
+  sanne: { name: 'Sanne', g: 'f', from: 'Amsterdam', bio: 'Fährt überall mit dem Fahrrad hin – auch bei Regen.', pitch: 1.15,
     look: { skin: '#FFDBC4', hair: '#E8B94A', style: 'bun', shirt: '#FF8C1A', bg: '#FFE8D1' } },
-  daan: { name: 'Daan', from: 'Utrecht', bio: 'Musiker aus Utrecht, spielt Gitarre auf jedem Markt.', pitch: 0.9,
+  daan: { name: 'Daan', g: 'm', from: 'Utrecht', bio: 'Musiker aus Utrecht, spielt Gitarre auf jedem Markt.', pitch: 0.9,
     look: { skin: '#E0AC69', hair: '#6B4226', style: 'curly', shirt: '#3A86FF', bg: '#DCEBFF' } },
 };
 
